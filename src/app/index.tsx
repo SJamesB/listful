@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Animated, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PageBackground } from '@/components/PageBackground';
+import { Text } from '@/components/Text';
 import { SectionPager, type SectionItem, type SectionPagerHandle } from '@/components/SectionPager';
 import { SideDrawer } from '@/components/SideDrawer';
 import {
@@ -21,6 +22,7 @@ import {
   VIDEOGAMES_BG,
 } from '@/constants/sectionBackgrounds';
 import type { EdgesChangeHandler } from '@/hooks/use-section-edge-scroll';
+import { EXIT_WINDOW_MS, addBackListener, setExitPrompt } from '@/lib/backHandler';
 import { CATEGORIES, makeConfig, sortCategoryKeys, type CategoryConfig } from '@/lib/logCategories';
 import { supabase } from '@/lib/supabase';
 import { LogPage } from '@/screens/LogPage';
@@ -353,11 +355,18 @@ export default function App() {
     [],
   );
 
-  // Hardware back button: a song tapped from a show's tracklist returns to
-  // that show first; otherwise back always lands on the main Organise page
-  // before it's allowed to leave the app.
+  // Back button / gesture: closes the side drawer if it's open; a song tapped
+  // from a show's tracklist returns to that show; otherwise back always lands
+  // on the main Organise page first. From there, back has to be pressed twice
+  // to leave the app (see lib/backHandler). Open sheets and dialogs close
+  // themselves first: their listeners are added later, so they run first.
+  const onBackRef = useRef<() => boolean>(() => false);
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+    onBackRef.current = () => {
+      if (drawerOpen) {
+        setDrawerOpen(false);
+        return true;
+      }
       const returnShowId = pendingReturnShowIdRef.current;
       if (returnShowId && currentSection === 'deadhead' && sectionPage.deadhead === 1) {
         pendingReturnShowIdRef.current = null;
@@ -370,9 +379,26 @@ export default function App() {
         return true;
       }
       return false;
+    };
+  }, [drawerOpen, navigateTo, currentSection, sectionPage.deadhead, sectionPage.organise]);
+  // Registered once, so it stays at the bottom of the listener stack.
+  useEffect(() => addBackListener(() => onBackRef.current()), []);
+
+  // "Press back again to exit" hint.
+  const exitHintOpacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    setExitPrompt(() => {
+      exitHintOpacity.stopAnimation();
+      exitHintOpacity.setValue(1);
+      Animated.timing(exitHintOpacity, {
+        toValue: 0,
+        duration: 300,
+        delay: EXIT_WINDOW_MS - 300,
+        useNativeDriver: false,
+      }).start();
     });
-    return () => sub.remove();
-  }, [navigateTo, currentSection, sectionPage.deadhead, sectionPage.organise]);
+    return () => setExitPrompt(null);
+  }, [exitHintOpacity]);
 
   const DeadheadShowsWithLink = useCallback(
     ({ onEdgesChange }: { onEdgesChange?: EdgesChangeHandler }) => (
@@ -551,6 +577,13 @@ export default function App() {
         recordsPages={RECORDS_MENU_ITEMS}
         deadheadPages={DEADHEAD_MENU_ITEMS}
       />
+
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.exitHint, { bottom: insets.bottom + 32, opacity: exitHintOpacity }]}
+      >
+        <Text style={styles.exitHintText}>Press back again to exit</Text>
+      </Animated.View>
     </View>
   );
 }
@@ -568,4 +601,14 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 10,
   },
+  exitHint: {
+    position: 'absolute',
+    alignSelf: 'center',
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    zIndex: 100,
+  },
+  exitHintText: { color: 'white', fontSize: 14 },
 });
