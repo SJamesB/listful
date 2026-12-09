@@ -51,7 +51,22 @@ interface LibraryItem {
   read_at: string | null;
   status: 'to_read' | 'read' | null;
   nine_club: boolean;
+  nine_club_added_at: string | null;
 }
+
+// Edit-form values for one book; strings are as typed and validated on save.
+interface BookDraft {
+  title: string;
+  author: string;
+  year: string;
+  category: LibraryCategory;
+  status: 'to_read' | 'read';
+  readDate: string; // YYYY-MM-DD, only used when status is 'read'
+  nineClub: boolean;
+}
+
+const LIBRARY_COLUMNS =
+  'id, title, author, year, cover_url, category, sort_order, read_at, status, nine_club, nine_club_added_at';
 
 interface SearchResult {
   key: string;
@@ -108,6 +123,37 @@ const normalizeCoverUrl = (input: string): string | null => {
   return url.replace(/^http:\/\//i, 'https://');
 };
 
+// ISO timestamp -> YYYY-MM-DD in local time, for the read-date field.
+const toDateInput = (iso: string | null) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+// YYYY-MM-DD -> ISO timestamp (midday local, so the day survives time zones),
+// or null if it isn't a real date.
+const fromDateInput = (value: string): string | null => {
+  const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12);
+  if (d.getMonth() !== Number(m[2]) - 1) return null;
+  return d.toISOString();
+};
+
+const formatDate = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+
+const draftFrom = (item: LibraryItem): BookDraft => ({
+  title: item.title,
+  author: item.author ?? '',
+  year: item.year ?? '',
+  category: item.category,
+  status: item.status ?? 'to_read',
+  readDate: toDateInput(item.read_at),
+  nineClub: item.nine_club,
+});
+
 const isPenguinEdition = (publisher: string | null) => !!publisher && /penguin/i.test(publisher);
 
 function DetailRow({ label, value }: { label: string; value: string }) {
@@ -119,11 +165,12 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function FilterRow<T extends string>({ options, active, onSelect, style }: {
+function FilterRow<T extends string>({ options, active, onSelect, style, dark }: {
   options: { key: T; label: string }[];
   active: T;
   onSelect: (key: T) => void;
   style?: StyleProp<ViewStyle>;
+  dark?: boolean;
 }) {
   return (
     <View style={[styles.filterRow, style]}>
@@ -131,9 +178,15 @@ function FilterRow<T extends string>({ options, active, onSelect, style }: {
         <Pressable
           key={o.key}
           onPress={() => onSelect(o.key)}
-          style={[styles.filterChip, active === o.key && styles.filterChipActive]}
+          style={[styles.filterChip, dark && styles.filterChipDark, active === o.key && styles.filterChipActive]}
         >
-          <Text style={[styles.filterChipText, active === o.key && styles.filterChipTextActive]}>
+          <Text
+            style={[
+              styles.filterChipText,
+              dark && styles.filterChipTextDark,
+              active === o.key && styles.filterChipTextActive,
+            ]}
+          >
             {o.label}
           </Text>
         </Pressable>
@@ -177,8 +230,6 @@ export default function LibraryBookPage(props: Props) {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [addedKeys, setAddedKeys] = useState<Set<string>>(new Set());
 
-  const [actionItem, setActionItem] = useState<LibraryItem | null>(null);
-
   const [coverItem, setCoverItem] = useState<LibraryItem | null>(null);
   const [coverQuery, setCoverQuery] = useState('');
   const [coverSearching, setCoverSearching] = useState(false);
@@ -193,13 +244,17 @@ export default function LibraryBookPage(props: Props) {
   const coverUrlNormalized = normalizeCoverUrl(coverUrlInput);
 
   const [detailItem, setDetailItem] = useState<LibraryItem | null>(null);
+  const [draft, setDraft] = useState<BookDraft | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   const [reorderOpen, setReorderOpen] = useState(false);
 
   const load = useCallback(async () => {
     let q = supabase
       .from('library_items')
-      .select('id, title, author, year, cover_url, category, sort_order, read_at, status, nine_club')
+      .select(LIBRARY_COLUMNS)
       .eq('category', category);
     q = mode === 'nine_club' ? q.eq('nine_club', true) : q.eq('status', status!);
     const { data } = await q
@@ -256,8 +311,14 @@ export default function LibraryBookPage(props: Props) {
     setSearchOpen(true);
   };
 
+  // Re-reads the book shown in the detail view, e.g. after its cover changed.
+  // Fetched by id because an edit can move it off the current page's list.
+  const refreshDetail = async (id: string) => {
+    const { data } = await supabase.from('library_items').select(LIBRARY_COLUMNS).eq('id', id).maybeSingle();
+    setDetailItem((prev) => (prev?.id === id ? ((data as LibraryItem | null) ?? null) : prev));
+  };
+
   const openCoverPicker = (item: LibraryItem) => {
-    setActionItem(null);
     setCoverResults([]);
     setCoverError(null);
     setCoverItem(item);
@@ -272,7 +333,6 @@ export default function LibraryBookPage(props: Props) {
   };
 
   const openCoverUrlEditor = (item: LibraryItem) => {
-    setActionItem(null);
     setCoverUrlItem(item);
     setCoverUrlInput(item.cover_url ?? '');
     setCoverUrlSaveError(null);
@@ -310,6 +370,7 @@ export default function LibraryBookPage(props: Props) {
     }
     closeCoverUrlEditor();
     load();
+    refreshDetail(coverUrlItem.id);
   };
 
   // Debounced cover search, scoped to the item being edited
@@ -351,6 +412,7 @@ export default function LibraryBookPage(props: Props) {
     if (!error) {
       closeCoverPicker();
       load();
+      refreshDetail(coverItem.id);
     }
   };
 
@@ -381,55 +443,115 @@ export default function LibraryBookPage(props: Props) {
     }
   };
 
-  const removeItem = async (item: LibraryItem) => {
-    await supabase.from('library_items').delete().eq('id', item.id);
-    setActionItem(null);
-    load();
+  const openDetail = useCallback((item: LibraryItem) => {
+    setDetailItem(item);
+    setDraft(null);
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    setDetailItem(null);
+    setDraft(null);
+    setEditError(null);
+    setConfirmRemove(false);
+  }, []);
+
+  const startEdit = () => {
+    if (!detailItem) return;
+    setDraft(draftFrom(detailItem));
+    setEditError(null);
+    setConfirmRemove(false);
   };
 
-  const updateItemCategory = async (item: LibraryItem, newCategory: LibraryCategory) => {
-    await supabase.from('library_items').update({ category: newCategory }).eq('id', item.id);
-    setActionItem((prev) => (prev ? { ...prev, category: newCategory } : prev));
-    load();
+  const cancelEdit = () => {
+    setDraft(null);
+    setEditError(null);
+    setConfirmRemove(false);
   };
 
-  const updateItemStatus = async (item: LibraryItem, newStatus: 'to_read' | 'read') => {
+  const updateDraft = (patch: Partial<BookDraft>) => {
+    setDraft((d) => (d ? { ...d, ...patch } : d));
+    setEditError(null);
+    setConfirmRemove(false);
+  };
+
+  const saveEdit = async () => {
+    if (!detailItem || !draft || editSaving) return;
+    const item = detailItem;
+    const title = draft.title.trim();
+    if (!title) {
+      setEditError('A book needs a title.');
+      return;
+    }
     const payload: Record<string, unknown> = {
-      status: newStatus,
-      read_at: newStatus === 'read' ? new Date().toISOString() : null,
+      title,
+      author: draft.author.trim() || null,
+      year: draft.year.trim() || null,
+      category: draft.category,
     };
-    if (newStatus === 'read') {
+
+    const statusChanged = draft.status !== (item.status ?? 'to_read');
+    if (draft.status === 'read') {
+      const typed = draft.readDate.trim();
+      const readAt = typed ? fromDateInput(typed) : null;
+      if (typed && !readAt) {
+        setEditError('Read date must be a real date written as YYYY-MM-DD.');
+        return;
+      }
+      if (statusChanged) {
+        payload.status = 'read';
+        payload.read_at = readAt ?? new Date().toISOString();
+      } else if (typed !== toDateInput(item.read_at)) {
+        payload.read_at = readAt;
+      }
+    } else if (statusChanged) {
+      payload.status = 'to_read';
+      payload.read_at = null;
+    }
+
+    if (draft.nineClub !== item.nine_club) {
+      payload.nine_club = draft.nineClub;
+      payload.nine_club_added_at = draft.nineClub ? new Date().toISOString() : null;
+    }
+
+    setEditSaving(true);
+    setEditError(null);
+    // A book that has just been marked read goes to the top of its Read list.
+    if (statusChanged && draft.status === 'read') {
       const { data: maxRow } = await supabase
         .from('library_items')
         .select('sort_order')
-        .eq('category', item.category)
+        .eq('category', draft.category)
         .eq('status', 'read')
         .order('sort_order', { ascending: false, nullsFirst: false })
         .limit(1)
         .maybeSingle();
       payload.sort_order = (maxRow?.sort_order ?? -1) + 1;
     }
-    await supabase.from('library_items').update(payload).eq('id', item.id);
-    setActionItem((prev) => (prev ? { ...prev, status: newStatus } : prev));
+    const { error } = await supabase.from('library_items').update(payload).eq('id', item.id);
+    setEditSaving(false);
+    if (error) {
+      setEditError(error.message);
+      return;
+    }
+    setDraft(null);
+    await refreshDetail(item.id);
     load();
   };
 
-  const toggleNineClub = async (item: LibraryItem, nineClub: boolean) => {
-    await supabase
-      .from('library_items')
-      .update({ nine_club: nineClub, nine_club_added_at: nineClub ? new Date().toISOString() : null })
-      .eq('id', item.id);
-    setActionItem((prev) => (prev ? { ...prev, nine_club: nineClub } : prev));
+  const removeDetailItem = async () => {
+    if (!detailItem) return;
+    if (!confirmRemove) {
+      setConfirmRemove(true);
+      return;
+    }
+    const { error } = await supabase.from('library_items').delete().eq('id', detailItem.id);
+    if (error) {
+      setEditError(error.message);
+      return;
+    }
+    closeDetail();
     load();
   };
-
-  const openDetail = useCallback((item: LibraryItem) => {
-    setDetailItem(item);
-  }, []);
-
-  const closeDetail = useCallback(() => {
-    setDetailItem(null);
-  }, []);
 
   const openReorder = useCallback(() => setReorderOpen(true), []);
   const closeReorder = useCallback(() => setReorderOpen(false), []);
@@ -472,8 +594,6 @@ export default function LibraryBookPage(props: Props) {
     <Pressable
       style={[styles.coverWrap, { width: coverWidth }]}
       onPress={() => openDetail(item)}
-      onLongPress={() => setActionItem(item)}
-      delayLongPress={350}
     >
       {item.cover_url ? (
         <Image
@@ -656,6 +776,211 @@ export default function LibraryBookPage(props: Props) {
         </KeyboardAvoidingView>
       </Modal>
 
+      {/* Book detail modal: shows every field; the pencil switches it to an edit form */}
+      {/* Hidden (not closed) while a cover sheet is open, so the sheet isn't
+          stacked under it; any unsaved edits are kept and it reappears after. */}
+      <Modal
+        visible={!!detailItem && !coverItem && !coverUrlItem}
+        animationType="fade"
+        transparent
+        presentationStyle="overFullScreen"
+        onRequestClose={draft ? cancelEdit : closeDetail}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.detailOverlay}
+        >
+          {detailItem?.cover_url && (
+            <Image
+              source={{ uri: coverUri(detailItem.cover_url, 'L')! }}
+              style={[StyleSheet.absoluteFill, { opacity: 0.18 }]}
+              contentFit="cover"
+              blurRadius={25}
+            />
+          )}
+          <LinearGradient
+            colors={['rgba(8,8,8,0.1)', '#080808']}
+            locations={[0, 0.5]}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.detailTopBar}>
+            {draft ? (
+              <>
+                <Pressable style={styles.detailTextBtn} onPress={cancelEdit} hitSlop={8}>
+                  <Text style={styles.detailTextBtnText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.detailTextBtn, styles.detailSaveBtn, editSaving && { opacity: 0.6 }]}
+                  onPress={saveEdit}
+                  disabled={editSaving}
+                  hitSlop={8}
+                  accessibilityLabel="Save changes"
+                >
+                  {editSaving ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text style={[styles.detailTextBtnText, styles.detailSaveBtnText]}>Save</Text>
+                  )}
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Pressable style={styles.detailIconBtn} onPress={startEdit} hitSlop={8} accessibilityLabel="Edit book">
+                  <Text style={styles.detailIconText}>✎</Text>
+                </Pressable>
+                <Pressable style={styles.detailIconBtn} onPress={closeDetail} hitSlop={8} accessibilityLabel="Close">
+                  <Text style={styles.detailCloseText}>✕</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.detailContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {detailItem?.cover_url ? (
+              <Image
+                source={{ uri: coverUri(detailItem.cover_url, 'L')! }}
+                style={[styles.detailCover, { width: coverDetailWidth, height: coverDetailWidth * 1.5 }]}
+                contentFit="cover"
+              />
+            ) : (
+              <View style={[styles.detailCover, styles.detailCoverFallback, { width: coverDetailWidth, height: coverDetailWidth * 1.5 }]}>
+                <Text style={{ fontSize: 48 }}>📖</Text>
+              </View>
+            )}
+
+            {detailItem && !draft && (
+              <>
+                <Text style={styles.detailTitle}>{detailItem.title}</Text>
+                <Text style={styles.detailMetaText}>
+                  {[detailItem.author, detailItem.year].filter(Boolean).join(' · ')}
+                </Text>
+                <View style={styles.detailFields}>
+                  <DetailRow label="Author" value={detailItem.author || '—'} />
+                  <DetailRow label="Year" value={detailItem.year || '—'} />
+                  <DetailRow
+                    label="Category"
+                    value={CATEGORIES.find((c) => c.key === detailItem.category)?.label ?? '—'}
+                  />
+                  <DetailRow
+                    label="Status"
+                    value={STATUS_OPTIONS.find((o) => o.key === detailItem.status)?.label ?? '—'}
+                  />
+                  {detailItem.status === 'read' && (
+                    <DetailRow label="Read" value={formatDate(detailItem.read_at) || '—'} />
+                  )}
+                  <DetailRow
+                    label="9-Club"
+                    value={
+                      detailItem.nine_club
+                        ? detailItem.nine_club_added_at
+                          ? `Yes, since ${formatDate(detailItem.nine_club_added_at)}`
+                          : 'Yes'
+                        : 'No'
+                    }
+                  />
+                </View>
+              </>
+            )}
+
+            {detailItem && draft && (
+              <View style={styles.editForm}>
+                <View style={styles.editCoverBtns}>
+                  <Pressable style={styles.editPillBtn} onPress={() => openCoverPicker(detailItem)}>
+                    <Text style={styles.editPillBtnText}>Search covers</Text>
+                  </Pressable>
+                  <Pressable style={styles.editPillBtn} onPress={() => openCoverUrlEditor(detailItem)}>
+                    <Text style={styles.editPillBtnText}>Cover URL</Text>
+                  </Pressable>
+                </View>
+
+                <Text style={styles.editLabel}>Title</Text>
+                <TextInput
+                  style={styles.editInput}
+                  value={draft.title}
+                  onChangeText={(title) => updateDraft({ title })}
+                  placeholder="Title"
+                  placeholderTextColor="rgba(255,255,255,0.25)"
+                />
+                <Text style={styles.editLabel}>Author</Text>
+                <TextInput
+                  style={styles.editInput}
+                  value={draft.author}
+                  onChangeText={(author) => updateDraft({ author })}
+                  placeholder="Author"
+                  placeholderTextColor="rgba(255,255,255,0.25)"
+                />
+                <Text style={styles.editLabel}>Year</Text>
+                <TextInput
+                  style={styles.editInput}
+                  value={draft.year}
+                  onChangeText={(year) => updateDraft({ year })}
+                  placeholder="e.g. 1965"
+                  placeholderTextColor="rgba(255,255,255,0.25)"
+                  keyboardType="number-pad"
+                />
+
+                <Text style={styles.editLabel}>Category</Text>
+                <FilterRow
+                  dark
+                  options={CATEGORIES}
+                  active={draft.category}
+                  onSelect={(category) => updateDraft({ category })}
+                  style={styles.editFilterRow}
+                />
+
+                <Text style={styles.editLabel}>Status</Text>
+                <FilterRow
+                  dark
+                  options={STATUS_OPTIONS}
+                  active={draft.status}
+                  onSelect={(status) => updateDraft({ status })}
+                  style={styles.editFilterRow}
+                />
+
+                {draft.status === 'read' && (
+                  <>
+                    <Text style={styles.editLabel}>Read on</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={draft.readDate}
+                      onChangeText={(readDate) => updateDraft({ readDate })}
+                      placeholder="YYYY-MM-DD (blank for today)"
+                      placeholderTextColor="rgba(255,255,255,0.25)"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                  </>
+                )}
+
+                <View style={styles.editSwitchRow}>
+                  <Text style={styles.editSwitchLabel}>In 9-Club</Text>
+                  <Switch
+                    value={draft.nineClub}
+                    onValueChange={(nineClub) => updateDraft({ nineClub })}
+                    trackColor={{ true: C.accent }}
+                  />
+                </View>
+
+                {editError ? <Text style={styles.editErrorText}>{editError}</Text> : null}
+
+                <Pressable
+                  style={({ pressed }) => [styles.editRemoveBtn, pressed && { opacity: 0.7 }]}
+                  onPress={removeDetailItem}
+                >
+                  <Text style={styles.editRemoveText}>
+                    {confirmRemove ? 'Tap again to remove this book' : 'Remove book'}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </Modal>
+
       <Modal
         visible={!!coverItem}
         animationType="slide"
@@ -787,122 +1112,6 @@ export default function LibraryBookPage(props: Props) {
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Book detail modal */}
-      <Modal
-        visible={!!detailItem}
-        animationType="fade"
-        transparent
-        presentationStyle="overFullScreen"
-        onRequestClose={closeDetail}
-      >
-        <View style={styles.detailOverlay}>
-          {detailItem?.cover_url && (
-            <Image
-              source={{ uri: coverUri(detailItem.cover_url, 'L')! }}
-              style={[StyleSheet.absoluteFill, { opacity: 0.18 }]}
-              contentFit="cover"
-              blurRadius={25}
-            />
-          )}
-          <LinearGradient
-            colors={['rgba(8,8,8,0.1)', '#080808']}
-            locations={[0, 0.5]}
-            style={StyleSheet.absoluteFill}
-          />
-          <Pressable style={styles.detailClose} onPress={closeDetail} hitSlop={12}>
-            <Text style={styles.detailCloseText}>✕</Text>
-          </Pressable>
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={styles.detailContent}
-            showsVerticalScrollIndicator={false}
-          >
-            {detailItem?.cover_url ? (
-              <Image
-                source={{ uri: coverUri(detailItem.cover_url, 'L')! }}
-                style={[styles.detailCover, { width: coverDetailWidth, height: coverDetailWidth * 1.5 }]}
-                contentFit="cover"
-              />
-            ) : (
-              <View style={[styles.detailCover, styles.detailCoverFallback, { width: coverDetailWidth, height: coverDetailWidth * 1.5 }]}>
-                <Text style={{ fontSize: 48 }}>📖</Text>
-              </View>
-            )}
-            <Text style={styles.detailTitle}>{detailItem?.title}</Text>
-            <Text style={styles.detailMetaText}>
-              {[detailItem?.author, detailItem?.year].filter(Boolean).join(' · ')}
-            </Text>
-            <View style={styles.detailFields}>
-              <DetailRow label="Category" value={CATEGORIES.find((c) => c.key === detailItem?.category)?.label ?? ''} />
-            </View>
-          </ScrollView>
-        </View>
-      </Modal>
-
-      <Modal
-        visible={!!actionItem}
-        animationType="fade"
-        transparent
-        presentationStyle="overFullScreen"
-        onRequestClose={() => setActionItem(null)}
-      >
-        <Pressable style={styles.actionOverlay} onPress={() => setActionItem(null)}>
-          <Pressable style={styles.actionCard} onPress={(e) => e.stopPropagation()}>
-            <Text style={styles.actionTitle} numberOfLines={2}>{actionItem?.title}</Text>
-
-            <Text style={styles.editSectionLabel}>Category</Text>
-            <FilterRow
-              options={CATEGORIES}
-              active={actionItem?.category ?? 'fiction'}
-              onSelect={(c) => actionItem && updateItemCategory(actionItem, c)}
-              style={styles.editFilterRow}
-            />
-
-            <Text style={styles.editSectionLabel}>Status</Text>
-            <FilterRow
-              options={STATUS_OPTIONS}
-              active={actionItem?.status ?? 'to_read'}
-              onSelect={(s) => actionItem && updateItemStatus(actionItem, s)}
-              style={styles.editFilterRow}
-            />
-
-            <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>In 9-Club</Text>
-              <Switch
-                value={!!actionItem?.nine_club}
-                onValueChange={(v) => { if (actionItem) toggleNineClub(actionItem, v); }}
-                trackColor={{ true: C.accent }}
-              />
-            </View>
-
-            <Pressable
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
-              onPress={() => actionItem && openCoverPicker(actionItem)}
-            >
-              <Text style={styles.actionBtnText}>Change cover</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
-              onPress={() => actionItem && openCoverUrlEditor(actionItem)}
-            >
-              <Text style={styles.actionBtnText}>Set cover URL</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
-              onPress={() => actionItem && removeItem(actionItem)}
-            >
-              <Text style={[styles.actionBtnText, styles.actionBtnDanger]}>Remove</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
-              onPress={() => setActionItem(null)}
-            >
-              <Text style={styles.actionBtnText}>Done</Text>
-            </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
-
       <Modal visible={reorderOpen} animationType="slide" transparent onRequestClose={closeReorder}>
         <SafeAreaProvider>
           <GestureHandlerRootView style={styles.reorderBackdrop}>
@@ -980,6 +1189,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     backgroundColor: 'rgba(26,22,38,0.06)',
   },
+  filterChipDark: {
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
   filterChipActive: {
     backgroundColor: C.accent,
   },
@@ -987,6 +1199,9 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: C.muted,
+  },
+  filterChipTextDark: {
+    color: 'rgba(255,255,255,0.55)',
   },
   filterChipTextActive: {
     color: '#fff',
@@ -1073,18 +1288,45 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#080808',
   },
-  detailClose: {
+  detailTopBar: {
     position: 'absolute',
     top: 56,
     right: 20,
+    left: 20,
     zIndex: 10,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  detailIconBtn: {
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(20,20,20,0.6)',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  detailIconText: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 17,
+    fontWeight: '600',
+  },
+  detailTextBtn: {
+    height: 34,
+    minWidth: 72,
+    paddingHorizontal: 14,
+    borderRadius: 17,
+    backgroundColor: 'rgba(20,20,20,0.6)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailTextBtnText: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  detailSaveBtn: { backgroundColor: C.accent },
+  detailSaveBtnText: { color: '#fff' },
   detailCloseText: {
     color: 'rgba(255,255,255,0.65)',
     fontSize: 14,
@@ -1163,76 +1405,57 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     lineHeight: 20,
   },
-  // Action modal
-  actionOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 32,
-  },
-  actionCard: {
-    backgroundColor: '#fff',
+  // Sheet buttons (cover URL sheet)
+  actionBtn: { paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  actionBtnPressed: { backgroundColor: 'rgba(26,22,38,0.06)' },
+  actionBtnText: { fontSize: 15, fontWeight: '600', color: C.text },
+  // Detail edit form
+  editForm: { width: '100%' },
+  editCoverBtns: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginBottom: 20 },
+  editPillBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     borderRadius: 16,
-    padding: 20,
-    width: '100%',
-    maxWidth: 320,
-    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.1)',
   },
-  actionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: C.text,
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  editSectionLabel: {
-    fontSize: 11,
+  editPillBtnText: { color: 'rgba(255,255,255,0.85)', fontSize: 13, fontWeight: '600' },
+  editLabel: {
+    fontSize: 10,
+    color: 'rgba(255,255,255,0.35)',
     fontWeight: '600',
-    color: C.muted,
-    letterSpacing: 0.5,
+    letterSpacing: 1,
     textTransform: 'uppercase',
-    marginTop: 8,
+    marginTop: 16,
     marginBottom: 6,
   },
+  editInput: {
+    fontSize: 16,
+    color: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.18)',
+    paddingVertical: 6,
+    outlineStyle: 'none',
+  } as any,
   editFilterRow: {
     paddingHorizontal: 0,
-    marginBottom: 4,
+    marginBottom: 0,
     flexWrap: 'wrap',
   },
-  switchRow: {
+  editSwitchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 10,
-    marginTop: 4,
-    marginBottom: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(26,22,38,0.08)',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(26,22,38,0.08)',
-  },
-  switchLabel: {
-    fontSize: 15,
-    fontWeight: '500',
-    color: C.text,
-  },
-  actionBtn: {
     paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: 'center',
+    marginTop: 18,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255,255,255,0.1)',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.1)',
   },
-  actionBtnPressed: {
-    backgroundColor: 'rgba(26,22,38,0.06)',
-  },
-  actionBtnText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: C.text,
-  },
-  actionBtnDanger: {
-    color: C.danger,
-  },
+  editSwitchLabel: { fontSize: 15, fontWeight: '500', color: 'rgba(255,255,255,0.85)' },
+  editErrorText: { fontSize: 13, color: '#F87171', marginTop: 14, textAlign: 'center' },
+  editRemoveBtn: { marginTop: 28, paddingVertical: 12, alignItems: 'center' },
+  editRemoveText: { fontSize: 15, fontWeight: '600', color: '#F87171' },
   // Reorder modal
   reorderBackdrop: {
     flex: 1,
