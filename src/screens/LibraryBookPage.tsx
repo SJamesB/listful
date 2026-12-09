@@ -89,6 +89,25 @@ const coverUri = (coverUrl: string | null, size: 'M' | 'L' = 'M') => {
   return coverUrl;
 };
 
+// Turns whatever was pasted into a direct image URL where we can: trims it,
+// unwraps Google/Bing image-search result links (the real image is in a query
+// param), adds a missing scheme and upgrades http to https so the image isn't
+// blocked as mixed content on the https site.
+const normalizeCoverUrl = (input: string): string | null => {
+  let url = input.trim();
+  if (!url) return null;
+  if (url.startsWith('//')) url = `https:${url}`;
+  else if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
+  try {
+    const parsed = new URL(url);
+    const wrapped = parsed.searchParams.get('imgurl') ?? parsed.searchParams.get('mediaurl');
+    if (wrapped && /^https?:\/\//i.test(wrapped)) url = wrapped;
+  } catch {
+    // Not parseable: keep as typed and let the preview show it failing.
+  }
+  return url.replace(/^http:\/\//i, 'https://');
+};
+
 const isPenguinEdition = (publisher: string | null) => !!publisher && /penguin/i.test(publisher);
 
 function DetailRow({ label, value }: { label: string; value: string }) {
@@ -168,6 +187,9 @@ export default function LibraryBookPage(props: Props) {
 
   const [coverUrlItem, setCoverUrlItem] = useState<LibraryItem | null>(null);
   const [coverUrlInput, setCoverUrlInput] = useState('');
+  const [coverUrlStatus, setCoverUrlStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
+  const [coverUrlSaveError, setCoverUrlSaveError] = useState<string | null>(null);
+  const coverUrlNormalized = normalizeCoverUrl(coverUrlInput);
 
   const [detailItem, setDetailItem] = useState<LibraryItem | null>(null);
 
@@ -252,23 +274,34 @@ export default function LibraryBookPage(props: Props) {
     setActionItem(null);
     setCoverUrlItem(item);
     setCoverUrlInput(item.cover_url ?? '');
+    setCoverUrlSaveError(null);
   };
 
   const closeCoverUrlEditor = () => {
     setCoverUrlItem(null);
     setCoverUrlInput('');
+    setCoverUrlStatus('idle');
+    setCoverUrlSaveError(null);
   };
+
+  useEffect(() => {
+    setCoverUrlStatus(coverUrlNormalized ? 'loading' : 'idle');
+  }, [coverUrlNormalized]);
 
   const saveCoverUrl = async () => {
     if (!coverUrlItem) return;
+    // Don't save a URL that we already know doesn't load as an image.
+    if (coverUrlNormalized && coverUrlStatus === 'error') return;
     const { error } = await supabase
       .from('library_items')
-      .update({ cover_url: coverUrlInput.trim() || null })
+      .update({ cover_url: coverUrlNormalized })
       .eq('id', coverUrlItem.id);
-    if (!error) {
-      closeCoverUrlEditor();
-      load();
+    if (error) {
+      setCoverUrlSaveError(error.message);
+      return;
     }
+    closeCoverUrlEditor();
+    load();
   };
 
   // Debounced cover search, scoped to the item being edited
@@ -701,11 +734,37 @@ export default function LibraryBookPage(props: Props) {
               onSubmitEditing={saveCoverUrl}
               autoFocus
             />
+            {coverUrlNormalized ? (
+              <View style={styles.coverUrlPreviewRow}>
+                <Image
+                  source={{ uri: coverUrlNormalized }}
+                  style={styles.coverUrlPreview}
+                  contentFit="cover"
+                  onLoad={() => setCoverUrlStatus('ok')}
+                  onError={() => setCoverUrlStatus('error')}
+                />
+                <Text
+                  style={[styles.coverUrlHint, coverUrlStatus === 'error' && { color: C.danger }]}
+                >
+                  {coverUrlStatus === 'error'
+                    ? "Couldn't load an image from this link. Use the image's own address (long-press the picture and copy the image address), not the page it's on."
+                    : coverUrlStatus === 'ok'
+                      ? 'Preview'
+                      : 'Loading preview…'}
+                </Text>
+              </View>
+            ) : null}
+            {coverUrlSaveError ? <Text style={styles.errorText}>{coverUrlSaveError}</Text> : null}
             <Pressable
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+              style={({ pressed }) => [
+                styles.actionBtn,
+                pressed && styles.actionBtnPressed,
+                coverUrlNormalized && coverUrlStatus === 'error' && { opacity: 0.4 },
+              ]}
               onPress={saveCoverUrl}
+              disabled={!!coverUrlNormalized && coverUrlStatus === 'error'}
             >
-              <Text style={styles.actionBtnText}>Save</Text>
+              <Text style={styles.actionBtnText}>{coverUrlNormalized ? 'Save' : 'Remove cover'}</Text>
             </Pressable>
           </View>
         </KeyboardAvoidingView>
@@ -962,6 +1021,9 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     outlineStyle: 'none',
   } as any,
+  coverUrlPreviewRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14 },
+  coverUrlPreview: { width: 60, height: 90, borderRadius: 4, backgroundColor: 'rgba(26,22,38,0.08)' },
+  coverUrlHint: { flex: 1, fontSize: 12, color: C.muted, lineHeight: 17 },
   searchSpinner: { marginTop: 24, marginBottom: 24 },
   resultsList: { flexShrink: 1 },
   resultsGrid: { paddingTop: 8, paddingBottom: 12 },

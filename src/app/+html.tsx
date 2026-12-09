@@ -56,6 +56,10 @@ export default function Root({ children }: PropsWithChildren) {
       <head>
         <meta charSet="utf-8" />
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+        {/* Don't send a Referer to other sites: many image hosts refuse
+            hotlinked images when the Referer is a foreign site, which breaks
+            covers pasted in by URL. */}
+        <meta name="referrer" content="no-referrer" />
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
         <meta name="theme-color" content="#F5F2EE" />
         <meta name="mobile-web-app-capable" content="yes" />
