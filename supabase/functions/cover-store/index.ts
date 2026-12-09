@@ -9,7 +9,8 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 //                { error: string }      the URL isn't a reachable image
 //
 // The download happens here rather than in the browser, so the source site's
-// CORS and hotlink rules don't apply.
+// CORS and hotlink rules don't apply. `url` may also be a data:image/... URL
+// (what copying an image on a phone often gives); it is decoded and stored.
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -20,6 +21,14 @@ const BUCKET = 'covers';
 const MAX_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 20_000;
 const FOLDER_RE = /^[a-z0-9_-]{1,40}$/;
+const DATA_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=\s]+)$/i;
+
+function decodeBase64(b64: string): Uint8Array {
+  const bin = atob(b64.replace(/\s+/g, ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
 function respond(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -78,30 +87,38 @@ async function readCapped(res: Response): Promise<Uint8Array> {
   return out;
 }
 
-Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
-  if (req.method !== 'POST') return respond({ error: 'POST only' }, 405);
+class InputError extends Error {
+  status: number;
+  constructor(message: string, status = 422) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Returns the image bytes for an http(s) or data:image URL, or throws an
+// InputError with a message fit to show the user.
+async function loadImageBytes(raw: string): Promise<Uint8Array> {
+  const dataMatch = raw.match(DATA_URL_RE);
+  if (dataMatch) {
+    const bytes = decodeBase64(dataMatch[1]);
+    if (bytes.length > MAX_BYTES) throw new InputError('That image is too large (over 10 MB).');
+    return bytes;
+  }
 
   let url: URL;
-  let folder = 'misc';
   try {
-    const body = await req.json();
-    url = new URL(String(body?.url ?? ''));
-    if (body?.folder != null) {
-      if (!FOLDER_RE.test(String(body.folder))) return respond({ error: 'Invalid folder' }, 400);
-      folder = String(body.folder);
-    }
+    url = new URL(raw);
   } catch {
-    return respond({ error: 'Send { url } with a valid web address.' }, 400);
+    throw new InputError('Send { url } with a valid web address.', 400);
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return respond({ error: 'Only http and https links can be used.' }, 400);
+    throw new InputError('Only http and https links can be used.', 400);
   }
-  if (isPrivateHost(url.hostname)) return respond({ error: 'That address isn\'t allowed.' }, 400);
+  if (isPrivateHost(url.hostname)) throw new InputError("That address isn't allowed.", 400);
 
-  let bytes: Uint8Array;
+  let res: Response;
   try {
-    const res = await fetch(url, {
+    res = await fetch(url, {
       redirect: 'follow',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
@@ -110,11 +127,38 @@ Deno.serve(async (req) => {
         Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
       },
     });
-    if (!res.ok) return respond({ error: `The site returned ${res.status} for that link.` }, 422);
-    bytes = await readCapped(res);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return respond({ error: msg.includes('too large') ? msg : `Couldn't download that link (${msg}).` }, 422);
+    throw new InputError(`Couldn't download that link (${err instanceof Error ? err.message : String(err)}).`);
+  }
+  if (!res.ok) throw new InputError(`The site returned ${res.status} for that link.`);
+  try {
+    return await readCapped(res);
+  } catch (err) {
+    throw new InputError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  if (req.method !== 'POST') return respond({ error: 'POST only' }, 405);
+
+  let raw: string;
+  let folder = 'misc';
+  try {
+    const body = await req.json();
+    raw = String(body?.url ?? '').trim();
+    if (body?.folder != null) folder = String(body.folder);
+  } catch {
+    return respond({ error: 'Send { url } with a valid web address.' }, 400);
+  }
+  if (!FOLDER_RE.test(folder)) return respond({ error: 'Invalid folder' }, 400);
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await loadImageBytes(raw);
+  } catch (err) {
+    if (err instanceof InputError) return respond({ error: err.message }, err.status);
+    throw err;
   }
 
   const image = sniffImage(bytes);
