@@ -159,10 +159,11 @@ function formatDate(iso: string) {
 // ─── Note card ───────────────────────────────────────────────────────────────
 
 function NoteCard({
-  note, width, onUpdate, onArchive, onDelete, onReorder,
+  note, width, height, onUpdate, onArchive, onDelete, onReorder,
 }: {
   note: Note;
   width: number;
+  height: number;
   onUpdate: (id: string, patch: Partial<Note>) => void;
   onArchive: (note: Note) => void;
   onDelete: (id: string) => void;
@@ -213,7 +214,7 @@ function NoteCard({
   };
 
   return (
-    <View style={[styles.page, { width }]}>
+    <View style={[styles.page, { width, height: height || undefined }]}>
       <View style={[styles.card, { backgroundColor: noteColor(note.id) }]}>
         <View style={styles.cardHeader}>
           <TextInput
@@ -329,9 +330,9 @@ function NoteCard({
 
 // ─── Create slot ─────────────────────────────────────────────────────────────
 
-function CreateSlot({ width, onPress }: { width: number; onPress: () => void }) {
+function CreateSlot({ width, height, onPress }: { width: number; height: number; onPress: () => void }) {
   return (
-    <View style={[styles.page, styles.createPage, { width }]}>
+    <View style={[styles.page, styles.createPage, { width, height: height || undefined }]}>
       <Pressable style={styles.createInner} onPress={onPress}>
         <Text style={styles.createPlus}>+</Text>
         <Text style={styles.createLabel}>New note</Text>
@@ -414,6 +415,10 @@ const NotesPage = forwardRef<NotesPageHandle, NotesPageProps>(function NotesPage
   const [viewArchive, setViewArchive] = useState(false);
   const [archived, setArchived] = useState<ArchivedNote[]>([]);
   const [reorderOpen, setReorderOpen] = useState(false);
+  // Each page is given the pager's measured height. A horizontal list doesn't
+  // bound its items vertically, so without this a long note grows the card
+  // past the bottom of the screen instead of scrolling inside the editor.
+  const [pageHeight, setPageHeight] = useState(0);
 
   const flatRef = useRef<FlatList<ListItem>>(null);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -572,13 +577,14 @@ const NotesPage = forwardRef<NotesPageHandle, NotesPageProps>(function NotesPage
   const renderItem = useCallback(
     ({ item }: { item: ListItem }) => {
       if (item.id === CREATE_ID) {
-        return <CreateSlot width={width} onPress={handleCreate} />;
+        return <CreateSlot width={width} height={pageHeight} onPress={handleCreate} />;
       }
       const note = item as Note;
       return (
         <NoteCard
           note={note}
           width={width}
+          height={pageHeight}
           onUpdate={updateNote}
           onArchive={handleArchive}
           onDelete={handleDelete}
@@ -586,7 +592,7 @@ const NotesPage = forwardRef<NotesPageHandle, NotesPageProps>(function NotesPage
         />
       );
     },
-    [width, handleCreate, updateNote, handleArchive, handleDelete, openReorder],
+    [width, pageHeight, handleCreate, updateNote, handleArchive, handleDelete, openReorder],
   );
 
   const renderReorderItem = useCallback(
@@ -651,7 +657,10 @@ const NotesPage = forwardRef<NotesPageHandle, NotesPageProps>(function NotesPage
       </View>
       <FlatList
         ref={flatRef}
+        style={styles.pager}
+        onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}
         data={listData}
+        extraData={pageHeight}
         horizontal
         pagingEnabled
         showsHorizontalScrollIndicator={false}
@@ -726,8 +735,8 @@ const styles = StyleSheet.create({
   },
 
   // Note pager
+  pager: { flex: 1 },
   page: {
-    flex: 1,
     paddingHorizontal: 12,
     paddingBottom: 12,
     paddingTop: 4,
