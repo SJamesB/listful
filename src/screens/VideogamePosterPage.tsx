@@ -24,6 +24,7 @@ import { Text } from '@/components/Text';
 import { TextInput } from '@/components/TextInput';
 import { useSectionEdgeScroll, type EdgesChangeHandler } from '@/hooks/use-section-edge-scroll';
 import { supabase } from '@/lib/supabase';
+import { coverGrid, MAX_DETAIL_COVER_WIDTH } from '@/lib/coverGrid';
 
 const C = {
   text: '#1A1626',
@@ -32,7 +33,6 @@ const C = {
   danger: '#DC2626',
 } as const;
 
-const COLS = 3;
 const PADDING = 16;
 const GAP = 6;
 const MODAL_PADDING = 28;
@@ -127,11 +127,13 @@ export default function VideogamePosterPage(props: Props) {
   const status = mode === 'play' ? props.status : undefined;
 
   const { width, height } = useWindowDimensions();
-  const posterWidth = (width - PADDING * 2 - GAP * (COLS - 1)) / COLS;
-  const posterHeight = posterWidth * 1.5;
-  const resultWidth = (width - MODAL_PADDING * 2 - GAP * (COLS - 1)) / COLS;
-  const resultHeight = resultWidth * 1.5;
-  const posterDetailWidth = width * 0.52;
+  const grid = coverGrid(width - PADDING * 2, GAP);
+  const posterWidth = grid.width;
+  const posterHeight = grid.height;
+  const resultGrid = coverGrid(width - MODAL_PADDING * 2, GAP);
+  const resultWidth = resultGrid.width;
+  const resultHeight = resultGrid.height;
+  const posterDetailWidth = Math.min(width * 0.52, MAX_DETAIL_COVER_WIDTH);
 
   const [items, setItems] = useState<VideogameItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -416,7 +418,8 @@ export default function VideogamePosterPage(props: Props) {
           data={items}
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
-          numColumns={COLS}
+          key={`grid-${grid.cols}`}
+          numColumns={grid.cols}
           contentContainerStyle={[styles.grid, { padding: PADDING }]}
           columnWrapperStyle={{ gap: GAP }}
           showsVerticalScrollIndicator={false}
@@ -462,7 +465,8 @@ export default function VideogamePosterPage(props: Props) {
                 data={results}
                 keyExtractor={(item) => item.igdb_id}
                 renderItem={renderResult}
-                numColumns={COLS}
+                key={`results-${resultGrid.cols}`}
+                numColumns={resultGrid.cols}
                 columnWrapperStyle={{ gap: GAP }}
                 contentContainerStyle={styles.resultsGrid}
                 keyboardShouldPersistTaps="handled"
@@ -774,6 +778,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28,
     paddingBottom: 64,
     alignItems: 'center',
+    // Keep the details readable on a wide (PC) screen.
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   detailPoster: {
     borderRadius: 10,
