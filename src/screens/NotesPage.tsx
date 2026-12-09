@@ -669,6 +669,15 @@ const NotesPage = forwardRef<NotesPageHandle, NotesPageProps>(function NotesPage
         getItemLayout={getItemLayout}
         keyboardShouldPersistTaps="handled"
         initialScrollIndex={Math.min(initialIndex, listData.length - 1)}
+        // Track the visible page while scrolling: momentum events never fire
+        // on web, which left delete/archive jumping back to the first note.
+        onScroll={(e) => {
+          const idx = Math.round(e.nativeEvent.contentOffset.x / width);
+          if (idx === currentIdxRef.current) return;
+          currentIdxRef.current = idx;
+          onPageChange?.(idx);
+        }}
+        scrollEventThrottle={32}
         onMomentumScrollEnd={(e) => {
           const idx = Math.round(e.nativeEvent.contentOffset.x / width);
           currentIdxRef.current = idx;

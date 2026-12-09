@@ -351,7 +351,9 @@ const styles: Record<string, CSSProperties> = {
     flex: 1,
     minHeight: 0,
     overflowY: 'auto',
-    overscrollBehavior: 'contain',
+    // Vertical only: containing the x axis too would stop sideways swipes
+    // that start on the text from reaching the note pager.
+    overscrollBehaviorY: 'contain',
     WebkitOverflowScrolling: 'touch',
     // Room below the last line so it can be scrolled clear of the card's edge.
     paddingBottom: 24,
