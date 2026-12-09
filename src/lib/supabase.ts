@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = 'https://plkygtcvjtvwgzfqvznv.supabase.co';
+export const SUPABASE_URL = 'https://plkygtcvjtvwgzfqvznv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_IQ52TacbLUs2ZCGnoz-AUg_9TPRTHYU';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
@@ -41,4 +41,26 @@ export interface RecurringTask {
   sort_order: number;
   frequency: Frequency;
   emoji: string | null;
+}
+
+// Public URL prefix of the `covers` storage bucket (see the cover-store edge
+// function): covers stored here are our own copies and need no re-upload.
+export const COVERS_BUCKET_URL = `${SUPABASE_URL}/storage/v1/object/public/covers/`;
+
+// Copies an image from another site into the `covers` bucket and returns the
+// stored copy's public URL, so the cover keeps working if the original goes.
+// `folder` groups files by list (e.g. 'library'). Already-stored URLs are
+// returned unchanged.
+export async function storeCoverImage(url: string, folder: string): Promise<string> {
+  if (url.startsWith(COVERS_BUCKET_URL)) return url;
+  const { data, error } = await supabase.functions.invoke('cover-store', { body: { url, folder } });
+  if (error) {
+    // Non-2xx: the function's { error } message is in the response body.
+    const context = (error as { context?: Response }).context;
+    const body = context && typeof context.json === 'function' ? await context.json().catch(() => null) : null;
+    throw new Error(body?.error ?? error.message);
+  }
+  if (data?.error) throw new Error(data.error);
+  if (!data?.cover_url) throw new Error('No image URL came back from the server.');
+  return data.cover_url as string;
 }

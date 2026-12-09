@@ -23,7 +23,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { Text } from '@/components/Text';
 import { TextInput } from '@/components/TextInput';
 import { useSectionEdgeScroll, type EdgesChangeHandler } from '@/hooks/use-section-edge-scroll';
-import { supabase } from '@/lib/supabase';
+import { storeCoverImage, supabase } from '@/lib/supabase';
 
 const C = {
   text: '#1A1626',
@@ -189,6 +189,7 @@ export default function LibraryBookPage(props: Props) {
   const [coverUrlInput, setCoverUrlInput] = useState('');
   const [coverUrlStatus, setCoverUrlStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
   const [coverUrlSaveError, setCoverUrlSaveError] = useState<string | null>(null);
+  const [coverUrlSaving, setCoverUrlSaving] = useState(false);
   const coverUrlNormalized = normalizeCoverUrl(coverUrlInput);
 
   const [detailItem, setDetailItem] = useState<LibraryItem | null>(null);
@@ -282,22 +283,29 @@ export default function LibraryBookPage(props: Props) {
     setCoverUrlInput('');
     setCoverUrlStatus('idle');
     setCoverUrlSaveError(null);
+    setCoverUrlSaving(false);
   };
 
   useEffect(() => {
     setCoverUrlStatus(coverUrlNormalized ? 'loading' : 'idle');
   }, [coverUrlNormalized]);
 
+  // Saves a copy of the image in our own storage, then points the book at
+  // the copy, so the cover doesn't depend on the site it came from.
   const saveCoverUrl = async () => {
-    if (!coverUrlItem) return;
-    // Don't save a URL that we already know doesn't load as an image.
-    if (coverUrlNormalized && coverUrlStatus === 'error') return;
-    const { error } = await supabase
-      .from('library_items')
-      .update({ cover_url: coverUrlNormalized })
-      .eq('id', coverUrlItem.id);
-    if (error) {
-      setCoverUrlSaveError(error.message);
+    if (!coverUrlItem || coverUrlSaving) return;
+    setCoverUrlSaving(true);
+    setCoverUrlSaveError(null);
+    try {
+      const stored = coverUrlNormalized ? await storeCoverImage(coverUrlNormalized, 'library') : null;
+      const { error } = await supabase
+        .from('library_items')
+        .update({ cover_url: stored })
+        .eq('id', coverUrlItem.id);
+      if (error) throw new Error(error.message);
+    } catch (err) {
+      setCoverUrlSaveError(err instanceof Error ? err.message : String(err));
+      setCoverUrlSaving(false);
       return;
     }
     closeCoverUrlEditor();
@@ -744,12 +752,17 @@ export default function LibraryBookPage(props: Props) {
                   onError={() => setCoverUrlStatus('error')}
                 />
                 <Text
-                  style={[styles.coverUrlHint, coverUrlStatus === 'error' && { color: C.danger }]}
+                  style={[
+                    styles.coverUrlHint,
+                    coverUrlStatus === 'error' && !coverUrlSaveError && { color: C.danger },
+                  ]}
                 >
-                  {coverUrlStatus === 'error'
-                    ? "Couldn't load an image from this link. Use the image's own address (long-press the picture and copy the image address), not the page it's on."
+                  {coverUrlSaveError
+                    ? ''
+                    : coverUrlStatus === 'error'
+                    ? "No preview for this link. If it's a page rather than the image itself, copy the image's own address (long-press the picture). Saving will still try it."
                     : coverUrlStatus === 'ok'
-                      ? 'Preview'
+                      ? 'Preview. Saving keeps a copy, so it stays even if the original site removes it.'
                       : 'Loading preview…'}
                 </Text>
               </View>
@@ -759,12 +772,16 @@ export default function LibraryBookPage(props: Props) {
               style={({ pressed }) => [
                 styles.actionBtn,
                 pressed && styles.actionBtnPressed,
-                coverUrlNormalized && coverUrlStatus === 'error' && { opacity: 0.4 },
+                coverUrlSaving && { opacity: 0.5 },
               ]}
               onPress={saveCoverUrl}
-              disabled={!!coverUrlNormalized && coverUrlStatus === 'error'}
+              disabled={coverUrlSaving}
             >
-              <Text style={styles.actionBtnText}>{coverUrlNormalized ? 'Save' : 'Remove cover'}</Text>
+              {coverUrlSaving ? (
+                <ActivityIndicator color={C.accent} />
+              ) : (
+                <Text style={styles.actionBtnText}>{coverUrlNormalized ? 'Save' : 'Remove cover'}</Text>
+              )}
             </Pressable>
           </View>
         </KeyboardAvoidingView>
