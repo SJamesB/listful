@@ -2,13 +2,13 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useSt
 import {
   ActivityIndicator,
   FlatList,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Switch,
   View,
 } from 'react-native';
+import { Modal } from '@/components/Modal';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import DeadheadShowDetailModal from '@/components/DeadheadShowDetailModal';

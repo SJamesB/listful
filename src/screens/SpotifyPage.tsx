@@ -3,12 +3,12 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Modal,
   Pressable,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { Modal } from '@/components/Modal';
 
 import { Text } from '@/components/Text';
 import { TextInput } from '@/components/TextInput';

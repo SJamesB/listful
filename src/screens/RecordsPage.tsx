@@ -5,13 +5,13 @@ import {
   ActivityIndicator,
   FlatList,
   Linking,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { Modal } from '@/components/Modal';
 
 import {
   EMPTY_SELECTION,
