@@ -83,6 +83,9 @@ function currentBlock(): string | null {
 export default function RichNoteEditor({ initialHtml, placeholder, onChangeHtml }: Props) {
   const editorRef = useRef<HTMLDivElement>(null);
   const initialRef = useRef(initialHtml);
+  // The last selection inside the editor, so a button can still act on it
+  // after the editor has lost focus (keyboard dismissed, title tapped, …).
+  const savedRangeRef = useRef<Range | null>(null);
   const [active, setActive] = useState<Record<Format, boolean>>({
     bold: false, italic: false, underline: false, h1: false, h2: false,
   });
@@ -108,7 +111,9 @@ export default function RichNoteEditor({ initialHtml, placeholder, onChangeHtml 
     } catch {}
 
     const refresh = () => {
-      if (!el.contains(document.getSelection()?.anchorNode ?? null)) return;
+      const sel = document.getSelection();
+      if (!sel || !el.contains(sel.anchorNode)) return;
+      if (sel.rangeCount) savedRangeRef.current = sel.getRangeAt(0).cloneRange();
       const block = currentBlock();
       setActive({
         bold: document.queryCommandState('bold'),
@@ -130,11 +135,34 @@ export default function RichNoteEditor({ initialHtml, placeholder, onChangeHtml 
     onChangeHtml(hasText ? el.innerHTML : '');
   };
 
+  // Gives the editor focus with the selection it last had, rather than the
+  // caret jumping to the start (which made the buttons seem to do nothing).
+  const restoreSelection = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const sel = document.getSelection();
+    const inside = !!sel && sel.rangeCount > 0 && el.contains(sel.anchorNode);
+    if (document.activeElement === el && inside) return;
+    el.focus({ preventScroll: true });
+    const saved = savedRangeRef.current;
+    if (sel && saved && el.contains(saved.startContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(saved);
+    } else if (sel && !inside) {
+      // Never used yet: put the caret at the end of the note.
+      const end = document.createRange();
+      end.selectNodeContents(el);
+      end.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(end);
+    }
+  };
+
   const apply = (format: Format) => {
-    editorRef.current?.focus();
+    restoreSelection();
     if (format === 'h1' || format === 'h2') {
       const tag = format.toUpperCase();
-      document.execCommand('formatBlock', false, currentBlock() === tag ? 'div' : tag);
+      document.execCommand('formatBlock', false, currentBlock() === tag ? '<div>' : `<${tag}>`);
     } else {
       document.execCommand(format);
     }
@@ -223,14 +251,32 @@ function Chevron({ up = false }: { up?: boolean }) {
 function ToolButton({
   label, active, onPress, children, subtle = false,
 }: { label: string; active: boolean; onPress: () => void; children: ReactNode; subtle?: boolean }) {
+  const pressRef = useRef<number | null>(null);
   return (
     <button
       type="button"
       aria-label={label}
       aria-pressed={active}
       title={label}
-      // Run on mousedown and cancel it so the editor keeps its focus and selection.
-      onMouseDown={(e) => { e.preventDefault(); onPress(); }}
+      // Pointer events cover mouse, touch and pen alike. Cancelling pointerdown
+      // (and the mousedown a touch emulates) keeps focus and the selection in
+      // the editor; the action runs on release, so a swipe that starts on a
+      // button (cancelled by the browser) doesn't toggle anything.
+      onPointerDown={(e) => {
+        e.preventDefault();
+        pressRef.current = e.pointerId;
+      }}
+      onPointerUp={(e) => {
+        if (pressRef.current !== e.pointerId) return;
+        pressRef.current = null;
+        e.preventDefault();
+        onPress();
+      }}
+      onPointerCancel={() => { pressRef.current = null; }}
+      onPointerLeave={() => { pressRef.current = null; }}
+      onMouseDown={(e) => e.preventDefault()}
+      // Keyboard activation (Enter/Space) arrives as a click with no pointer.
+      onClick={(e) => { if (e.detail === 0) onPress(); }}
       style={{
         ...styles.button,
         ...(subtle ? styles.buttonSubtle : null),
@@ -305,6 +351,10 @@ const styles: Record<string, CSSProperties> = {
     flex: 1,
     minHeight: 0,
     overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    WebkitOverflowScrolling: 'touch',
+    // Room below the last line so it can be scrolled clear of the card's edge.
+    paddingBottom: 24,
     fontSize: 16,
     lineHeight: '24px',
     color: TEXT,
